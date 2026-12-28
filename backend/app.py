@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import threading
+import time
 import uuid
 from urllib.parse import unquote, urlsplit
 
@@ -36,7 +37,7 @@ ACTIONS = tuple(prompts.ACTIONS)
 _ABSTRACT_START = re.compile(r'(?im)^[ \t]*(?:abstract|摘要)\s*[:：]?\s*')
 _NEXT_SECTION = re.compile(r'(?im)^[ \t]*(?:\d+(?:\.\d+)*\.?[ \t]+)?(?:introduction|keywords|index terms|引言|关键词)\b')
 _TITLE_SKIP = re.compile(r'(?i)(arxiv|published as|under review|technical report|copyright|all rights reserved)')
-TITLE_VERSION = 1
+TITLE_VERSION = 2
 
 
 def paper_title(pdf, fallback):
@@ -52,20 +53,27 @@ def paper_title(pdf, fallback):
     groups, current = [], None
     for block in page.get_text('dict')['blocks']:
         for line in block.get('lines', []):
-            spans = [s for s in line.get('spans', []) if s['text'].strip()]
-            if not spans:
+            spans = line.get('spans', [])
+            sized = [s for s in spans if s['text'].strip()]
+            if not sized:
                 continue
-            size = max(s['size'] for s in spans)
+            size = max(s['size'] for s in sized)
             top = line['bbox'][1]
-            text = ''
+            text, previous = '', None
             for span in spans:
-                gap = span['bbox'][0] - spans[0]['bbox'][0] if text == '' else span['bbox'][0] - previous
-                text += (' ' if text and gap > span['size'] * 0.12 else '') + span['text']
+                # Space-only spans are common in typeset titles; dropping them glues words together.
+                if previous is None and not span['text'].strip():
+                    continue
+                gap = 0 if previous is None else span['bbox'][0] - previous
+                text += (' ' if previous is not None and gap > span['size'] * 0.12 else '') + span['text']
                 previous = span['bbox'][2]
             text = text.strip()
-            if top < height * 0.8 and current and abs(current['size'] - size) < 0.5 and top - current['bottom'] < size * 0.9:
+            # Titles often mix sizes across lines (e.g. a symbol set larger); allow a small relative drift.
+            similar = current and abs(current['size'] - size) <= max(0.5, current['size'] * 0.12)
+            if top < height * 0.8 and similar and top - current['bottom'] < size * 0.9:
                 current['lines'].append(text)
                 current['bottom'] = line['bbox'][3]
+                current['size'] = max(current['size'], size)
             else:
                 current = {'size': size, 'top': top, 'bottom': line['bbox'][3], 'lines': [text]}
                 groups.append(current)
@@ -578,14 +586,46 @@ def create_app(data_dir=None, settings_path=None):
         filename = Path((file.filename or 'paper.pdf').replace('\\', '/')).name
         return await asyncio.to_thread(add_pdf, b''.join(chunks), Path(filename).stem, None, project_id, filename)
 
-    @app.post('/api/papers/import')
-    def import_paper(body: ImportBody):
-        project(body.project_id)
-        raw, url = download(body.url)
+    def import_url(body, progress=None):
+        raw, url = download(body.url, progress=progress)
         filename = Path(unquote(urlsplit(url).path)).name
         if not filename.lower().endswith('.pdf'):
             filename = 'paper.pdf'
+        if progress:
+            progress({'stage': 'process', 'size': len(raw)})
         return add_pdf(raw, body.title, url, body.project_id, filename)
+
+    @app.post('/api/papers/import')
+    def import_paper(body: ImportBody):
+        project(body.project_id)
+        return import_url(body)
+
+    @app.post('/api/papers/import/stream')
+    def import_paper_stream(body: ImportBody):
+        """Same import, reported as server-sent progress events and a final done or error."""
+        project(body.project_id)
+        events = queue.Queue()
+
+        def worker():
+            last = 0.0
+
+            def progress(event):
+                nonlocal last
+                if event['stage'] == 'download' and event['received'] not in (0, event['total']) and time.monotonic() - last < 0.15:
+                    return
+                last = time.monotonic()
+                events.put({'type': 'progress', **event})
+            try:
+                events.put({'type': 'done', 'content': import_url(body, progress)})
+            except HTTPException as exc:
+                events.put({'type': 'error', 'content': str(exc.detail)})
+            except Exception as exc:
+                events.put({'type': 'error', 'content': f'导入失败（{type(exc).__name__}）：{exc}'[:2000]})
+            finally:
+                events.put(None)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return StreamingResponse(event_stream(events), media_type='text/event-stream', headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
     @app.get('/api/papers/{id}/details')
     def paper_details(id: str):

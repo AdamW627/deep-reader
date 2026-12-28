@@ -3,8 +3,8 @@
 ## 发布配置
 
 - GitHub：`AdamW627/deep-reader`，公开源码仓库。
-- npm：`@adamw_999/deep_reader`；已发布 `0.1.0`，本次 GitHub 发布不重新发布 npm。
-- 许可证：AGPL-3.0-only，完整正文在 LICENSE。npm `0.1.0` 的旧元数据仍为 UNLICENSED；下次 npm 发布需提升版本并纳入 LICENSE 与新的仓库元数据。
+- npm：`@adamw_999/deep_reader`；版本号在 `npm/package.json`，每次发布必须提升；在 `npm/` 目录运行 `npm publish`，`prepack` 会重新构建前端并生成包内容。
+- 许可证：AGPL-3.0-only，完整正文在 LICENSE。npm 包自 `0.2.0` 起附带 LICENSE 与对应元数据；`0.1.0` 的旧元数据为 UNLICENSED。
 
 ## 公开前检查
 

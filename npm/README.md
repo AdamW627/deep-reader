@@ -42,6 +42,16 @@ deepseek-reader setup --no-open
 deepseek-reader start --no-open
 ```
 
+## Updating
+
+Stop the running reader first, otherwise `start` reopens the old version:
+
+```sh
+deepseek-reader stop
+npm install -g @adamw_999/deep_reader@latest
+deepseek-reader
+```
+
 ## Local Data
 
 Runtime files and application data are stored outside the installed npm package at:
@@ -66,4 +76,4 @@ See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md) for data handling an
 
 ## License
 
-The repository source is licensed under GNU AGPL-3.0-only. The already published npm version 0.1.0 still has UNLICENSED metadata; the license and repository metadata will be included in the next npm release. This project is not an official DeepSeek product.
+Licensed under GNU AGPL-3.0-only from version 0.2.0 onward; see the included LICENSE file. The earlier 0.1.0 metadata says UNLICENSED. This project is not an official DeepSeek product.

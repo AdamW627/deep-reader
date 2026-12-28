@@ -12,12 +12,22 @@ import PdfSearch from './PdfSearch';
 import PaperCard from './PaperCard';
 import SelectionPopover,{ACTIONS} from './SelectionPopover';
 import DocumentDetails from './DocumentDetails';
+import ImportProgress from './ImportProgress';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import 'katex/dist/katex.min.css';
 import './style.css';
 pdfjs.GlobalWorkerOptions.workerSrc=workerUrl;
 async function api(path,options={}) {const r=await fetch('/api'+path,{cache:'no-store',...options});if(!r.ok){let e;try{e=await r.json()}catch{e={detail:r.statusText}}throw Error(typeof e.detail==='string'?e.detail:JSON.stringify(e.detail))}return r.json()}
 const json=(body,method='POST')=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+async function importStream(body,onProgress){
+ let r;
+ try{r=await fetch('/api/papers/import/stream',json(body))}catch{throw Error('无法连接本地服务，请确认 paper 服务正在运行')}
+ if([404,405].includes(r.status))throw Error('后台服务还是旧版本，缺少导入进度接口。请在终端运行 paper restart 后重试');
+ if(!r.ok){let e;try{e=await r.json()}catch{e={detail:r.statusText}}throw Error(typeof e.detail==='string'?e.detail:JSON.stringify(e.detail))}
+ const reader=r.body.getReader(),decoder=new TextDecoder();let buffer='';
+ while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value,{stream:!done});let index;while((index=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,index);buffer=buffer.slice(index+2);const line=block.split('\n').find(l=>l.startsWith('data: '));if(!line)continue;const v=JSON.parse(line.slice(6));if(v.type==='progress')onProgress(v);if(v.type==='error')throw Error(v.content);if(v.type==='done')return v.content}if(done)break}
+ throw Error('与本地服务的连接中断，导入结果未知；请刷新论文库查看');
+}
 const initialProject=()=>localStorage.getItem('project')||'default';
 const colors=[['黄色','#f3cf5b'],['绿色','#86cf97'],['蓝色','#86bdf3'],['粉色','#f4a3c4'],['紫色','#bda0ed']];
 const themes=[['system','跟随系统',Monitor],['light','浅色',Sun],['dark','深色',Moon]];
@@ -46,7 +56,7 @@ function App(){
  const [projectMemory,setProjectMemory]=useState(null),[memoryItems,setMemoryItems]=useState([]),[memoryStatus,setMemoryStatus]=useState(''),[memorySaving,setMemorySaving]=useState(false);
  const [outlineOpen,setOutlineOpen]=useState(false),outlineButton=useRef();
  const [searchOpen,setSearchOpen]=useState(false),[searchMarks,setSearchMarks]=useState([]),[flash,setFlash]=useState(null),[blocks,setBlocks]=useState(new Map());
- const [anchor,setAnchor]=useState(null),[organizerOpen,setOrganizerOpen]=useState(false),[turnStarted,setTurnStarted]=useState(null),[profile,setProfile]=useState(''),[importOpen,setImportOpen]=useState(false);
+ const [anchor,setAnchor]=useState(null),[organizerOpen,setOrganizerOpen]=useState(false),[turnStarted,setTurnStarted]=useState(null),[profile,setProfile]=useState(''),[importOpen,setImportOpen]=useState(false),[importProgress,setImportProgress]=useState(null),[linkError,setLinkError]=useState('');
  const [theme,setTheme]=useTheme();
  useEffect(()=>{setOutlineOpen(false);setSearchOpen(false);setFlash(null)},[doc]);
  function closeOutline(){setOutlineOpen(false);outlineButton.current?.focus()}
@@ -105,7 +115,14 @@ function App(){
  async function switchProject(id){if(busy||importLock.current)return;const version=++projectVersion.current;projectRef.current=id;setProject(id);localStorage.setItem('project',id);setFilter('');setPapers([]);setReport(null);clearReader();try{const p=await refresh(id);if(version===projectVersion.current&&projectRef.current===id&&p.length)await open(p.find(x=>x.id===localStorage.getItem('paper:'+id))||p[0])}catch(e){if(version===projectVersion.current&&projectRef.current===id)setError(e.message)}}
  async function createProject(e){e.preventDefault();if(!projectName.trim())return;try{const p=await api('/projects',json({name:projectName.trim()}));setProjects(v=>[...v,p]);setNewProject(false);setProjectName('');await switchProject(p.id)}catch(e){setError(e.message)}}
  async function uploadFiles(files){if(importLock.current||busy)return;const all=Array.from(files);if(!all.length)return;const pdfs=all.filter(f=>/\.pdf$/i.test(f.name));const id=projectRef.current;importLock.current=true;setImporting(true);setImportOpen(false);setError('');let last=null;const failures=[];let success=0;setReport(null);try{for(let i=0;i<pdfs.length;i++){const file=pdfs[i];setStatus(`正在导入 ${i+1}/${pdfs.length}：${file.webkitRelativePath||file.name}`);try{const body=new FormData();body.append('file',file);last=await api('/papers/upload?project_id='+encodeURIComponent(id),{method:'POST',body});success++}catch(e){failures.push({name:file.webkitRelativePath||file.name,error:e.message})}}await refresh(id);if(last&&id===projectRef.current)await open(last)}catch(e){setError(e.message)}finally{setReport({success,skipped:all.length-pdfs.length,failures});setStatus('');setImporting(false);importLock.current=false;if(fileRef.current)fileRef.current.value='';if(folderRef.current)folderRef.current.value=''}}
- async function importLink(link,id=projectRef.current){if(importLock.current||busy)return;importLock.current=true;setImporting(true);setError('');setStatus('正在从链接导入…');try{const p=await api('/papers/import',json({url:link.trim(),project_id:id}));await refresh(id);if(id===projectRef.current)await open(p);setUrlOpen(false);setUrl('')}catch(e){setError(e.message)}finally{setImporting(false);importLock.current=false;setStatus('')}}
+ async function importLink(link,id=projectRef.current){
+  if(importLock.current||busy)return;
+  importLock.current=true;setImporting(true);setError('');setLinkError('');
+  const since=Date.now(),track=v=>setImportProgress(p=>({...v,since,note:v.stage==='reroute'?`${v.failed}失败：${v.reason}`:p?.note}));track({stage:'start'});
+  try{const p=await importStream({url:link.trim(),project_id:id},track);track({stage:'open'});await refresh(id);if(id===projectRef.current)await open(p);setUrlOpen(false);setUrl('')}
+  catch(e){setLinkError(e.message);setUrl(link);setUrlOpen(true)}
+  finally{setImporting(false);importLock.current=false;setImportProgress(null)}
+ }
  const goto=useCallback((number,y=null)=>{if(!doc)return;const target=Math.max(1,Math.min(doc.numPages,Number(number)||1));setPage(target);setNavigation({page:target,y,sequence:Date.now()})},[doc]);
  function gotoPage(number){setSelection(null);setAnchor(null);window.getSelection()?.removeAllRanges();goto(number)}
  const searchNavigate=useCallback((number,y)=>goto(number,y),[goto]);
@@ -150,7 +167,7 @@ function App(){
     </div>}
     <input ref={fileRef} type="file" accept=".pdf,application/pdf" multiple hidden onChange={e=>uploadFiles(e.target.files)}/><input ref={folderRef} type="file" webkitdirectory="" directory="" multiple hidden onChange={e=>uploadFiles(e.target.files)}/>
    </div>
-   {importing&&<p className="import-progress" role="status">{status}</p>}
+   {importing&&(importProgress?!urlOpen&&<div className="import-progress"><ImportProgress progress={importProgress}><Elapsed since={importProgress.since}/></ImportProgress></div>:<p className="import-progress" role="status">{status}</p>)}
    {report&&<div className="import-report" role="status"><button className="icon-button" aria-label="关闭导入结果" onClick={()=>setReport(null)}><X size={14}/></button>已导入 {report.success} 个 PDF，跳过 {report.skipped} 个非 PDF{report.failures.map((f,i)=><p key={i}>{f.name}：{f.error}</p>)}</div>}
    <div className="library-top"><h2>论文库 <span>{papers.length}</span></h2><button className="icon-button" disabled={locked} title="刷新论文库" aria-label="刷新论文库" onClick={()=>refresh().catch(e=>setError(e.message))}><RefreshCw size={14}/></button><button className="icon-button" disabled={locked} title="收起论文库（⌘B / Ctrl+B）" aria-label="收起论文库" onClick={()=>setLibraryHidden(true)}><PanelLeftClose size={15}/></button></div>
    <label className="search"><Search size={14}/><input placeholder="搜索论文…" aria-label="搜索论文" value={filter} onChange={e=>setFilter(e.target.value)}/></label>
@@ -223,7 +240,7 @@ function App(){
   </aside>
   {detailsOpen&&paper&&<DocumentDetails key={project+':'+paper.id} paperId={paper.id} onClose={()=>setDetailsOpen(false)}/>}
   {renamingConversation&&<div className="modal-backdrop"><form className="modal" aria-label="重命名对话" onSubmit={submitConversationTitle}><h2>重命名对话</h2><label>对话名称<input aria-label="对话名称" required autoFocus maxLength="160" value={renameTitle} onChange={e=>setRenameTitle(e.target.value)}/></label><footer><button type="button" onClick={()=>setRenamingConversation(null)}>取消</button><button className="primary" disabled={!renameTitle.trim()||conversationLock.current}>保存</button></footer></form></div>}
-  {urlOpen&&<div className="modal-backdrop"><form className="modal" onSubmit={e=>{e.preventDefault();importLink(url)}}><h2>从链接打开</h2><p>输入 PDF、arXiv 或论文网页链接，导入当前项目并打开。</p><label>论文链接<input aria-label="论文链接" type="url" required autoFocus value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://arxiv.org/abs/…"/></label><footer><button type="button" disabled={importing} onClick={()=>setUrlOpen(false)}>取消</button><button className="primary" disabled={locked||!url.trim()}>{importing?'正在导入…':'导入并打开'}</button></footer></form></div>}
+  {urlOpen&&<div className="modal-backdrop"><form className="modal" onSubmit={e=>{e.preventDefault();importLink(url)}}><h2>从链接打开</h2><p>输入 PDF、arXiv 或论文网页链接，导入当前项目并打开。</p><label>论文链接<input aria-label="论文链接" type="url" required autoFocus readOnly={importing} value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://arxiv.org/abs/…"/></label>{importProgress&&<ImportProgress progress={importProgress}><Elapsed since={importProgress.since}/></ImportProgress>}{linkError&&!importing&&<p className="import-error" role="alert"><strong>导入失败</strong>{linkError}</p>}<footer><button type="button" disabled={importing} onClick={()=>{setUrlOpen(false);setLinkError('')}}>取消</button><button className="primary" disabled={locked||!url.trim()}>{importing?'正在导入…':linkError?'重试':'导入并打开'}</button></footer></form></div>}
   {newProject&&<div className="modal-backdrop"><form className="modal" onSubmit={createProject}><h2>新建项目</h2><label>项目名称<input aria-label="项目名称" required autoFocus value={projectName} onChange={e=>setProjectName(e.target.value)}/></label><footer><button type="button" onClick={()=>setNewProject(false)}>取消</button><button className="primary" disabled={!projectName.trim()}>创建项目</button></footer></form></div>}
   {settings&&<div className="modal-backdrop"><form ref={settingsForm} className="modal" onSubmit={saveSettings} onChange={()=>{setConnection(null);setSettingsDirty(true)}}><h2>连接 DeepSeek Harness</h2><p>使用官方 Harness SDK 的 Agent、文件工具和独立会话。</p><label>API Key · {settings.has_api_key?'已保存':'未保存'}<input name="api_key" type="password" autoComplete="off" placeholder={settings.has_api_key?'已保存，留空保留':'输入 DeepSeek API Key'}/></label><label>模型<input name="model" defaultValue={settings.model}/></label><label>Base URL<input name="base_url" defaultValue={settings.base_url}/></label><p className="muted">测试使用已保存的配置。修改后请先保存；页面不会读取已保存的密钥。</p>{connection&&<p role="status" className={connection.ok?'connection-ok':'error'}>{connection.ok?'已验证':'连接失败'}：{connection.detail}</p>}<button type="button" disabled={testing||saving||settingsDirty} onClick={testConnection}>{testing?'正在测试…':'测试连接'}</button>
    <h3>你的研究背景</h3><p>Agent 会据此选择讲解深浅和例子，例如研究方向、熟悉的方法、正在做的项目。</p><textarea name="profile" aria-label="研究背景" maxLength="8000" rows="4" placeholder="例如：做自动驾驶端到端规划，熟悉模仿学习与 Transformer，对数据筛选和蒸馏感兴趣。" value={profile} onChange={e=>setProfile(e.target.value)}/>

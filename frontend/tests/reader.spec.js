@@ -33,7 +33,12 @@ async function setup(page){
    if(request.postDataBuffer().includes(Buffer.from('bad.pdf')))return fulfill({detail:'Invalid PDF'},400);
    const paper={id:'uploaded',title:'Uploaded paper',page_count:12,created_at:'2026-01-01'};papers=[...papers,paper];return fulfill(paper);
   }
-  if(path==='/api/papers/import'){const paper={id:'linked',title:'Linked paper',page_count:12,created_at:'2026-01-01'};papers=[...papers,paper];return fulfill(paper)}
+  if(path==='/api/papers/import/stream'){
+   const sse=events=>route.fulfill({contentType:'text/event-stream',body:events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join('')});
+   if(request.postDataJSON().url.includes('blocked'))return sse([{type:'progress',stage:'connect',host:'blocked.example',via:'直连'},{type:'error',content:'无法下载 blocked.example 上的文件，已尝试的网络路径都失败了：\n· 直连：连接 blocked.example 超时\n本机没有找到可用的代理。'}]);
+   const paper={id:'linked',title:'Linked paper',page_count:12,created_at:'2026-01-01'};papers=[...papers,paper];
+   return sse([{type:'progress',stage:'connect',host:'example.com',via:'系统代理 127.0.0.1:7890'},{type:'progress',stage:'download',received:1048576,total:4194304},{type:'progress',stage:'process'},{type:'done',content:paper}]);
+  }
   if(path==='/api/settings')return fulfill({has_api_key:true,model:'deepseek',base_url:'https://api.deepseek.com'});
   if(path==='/api/capture-token')return fulfill({token:'fixture-pairing-token'});
   if(path==='/api/settings/test')return fulfill({ok:true,detail:'Connection successful'});
@@ -164,11 +169,23 @@ test('late conversation history never replaces the active conversation',async({p
 
 test('initial URL imports once, explicit link form and saved settings test',async({page})=>{
  const calls=await setup(page);await page.goto('/?url=https%3A%2F%2Fexample.com%2Fpaper.pdf');await expect(page.locator('.reader-header')).toContainText('Linked paper');
- expect(calls.filter(c=>c.path==='/api/papers/import')).toHaveLength(1);expect(JSON.parse(calls.find(c=>c.path==='/api/papers/import').body)).toEqual({url:'https://example.com/paper.pdf',project_id:'default'});
- await expect(page).not.toHaveURL(/url=/);await page.reload();await expect(page.getByLabel('PDF 连续阅读')).toBeVisible();expect(calls.filter(c=>c.path==='/api/papers/import')).toHaveLength(1);
+ expect(calls.filter(c=>c.path==='/api/papers/import/stream')).toHaveLength(1);expect(JSON.parse(calls.find(c=>c.path==='/api/papers/import/stream').body)).toEqual({url:'https://example.com/paper.pdf',project_id:'default'});
+ await expect(page).not.toHaveURL(/url=/);await page.reload();await expect(page.getByLabel('PDF 连续阅读')).toBeVisible();expect(calls.filter(c=>c.path==='/api/papers/import/stream')).toHaveLength(1);
  await page.getByRole('button',{name:'导入',exact:true}).click();await page.getByRole('button',{name:/从链接打开/}).click();await page.getByLabel('论文链接').fill('https://example.com/other.pdf');await page.getByRole('button',{name:'导入并打开',exact:true}).click();await expect(page.getByRole('heading',{name:'从链接打开'})).toHaveCount(0);
  await page.getByRole('button',{name:'设置与浏览器收藏'}).click();await expect(page.locator('.modal')).toContainText('API Key · 已保存');await expect(page.locator('.modal')).not.toContainText('已验证');await expect(page.getByLabel('研究背景')).toHaveValue('自动驾驶研究者');
  await page.getByRole('button',{name:'测试连接',exact:true}).click();await expect(page.getByRole('status')).toContainText('已验证');const call=calls.find(c=>c.path==='/api/settings/test');expect(call.method).toBe('POST');expect(call.body).toBeNull();
+});
+test('link import shows download progress and explains failures',async({page})=>{
+ // Route fulfilment delivers the whole body at once, so a page-side stream holds the import mid-download.
+ await page.addInitScript(()=>{const real=window.fetch,encoder=new TextEncoder(),event=v=>encoder.encode('data: '+JSON.stringify(v)+'\n\n');window.fetch=(input,init)=>{if(!String(init?.body).includes('slow.example'))return real(input,init);return Promise.resolve(new Response(new ReadableStream({start(c){c.enqueue(event({type:'progress',stage:'reroute',failed:'直连',reason:'连接 slow.example 超时',via:'本机代理 127.0.0.1:7890'}));c.enqueue(event({type:'progress',stage:'connect',host:'slow.example',via:'本机代理 127.0.0.1:7890'}));c.enqueue(event({type:'progress',stage:'download',received:1048576,total:4194304}));window.finishImport=()=>{c.enqueue(event({type:'error',content:'服务器返回 HTTP 404：文件不存在，请检查链接'}));c.close()}}}),{headers:{'Content-Type':'text/event-stream'}}))}});
+ await setup(page);await page.goto('/');await page.getByRole('button',{name:'导入',exact:true}).click();await page.getByRole('button',{name:/从链接打开/}).click();
+ await page.getByLabel('论文链接').fill('https://slow.example/paper.pdf');await page.getByRole('button',{name:'导入并打开',exact:true}).click();
+ await expect(page.getByRole('progressbar',{name:'导入进度'})).toHaveAttribute('aria-valuenow','25');await expect(page.locator('.modal')).toContainText('1.0 MB / 4.0 MB · 25%');await expect(page.locator('.modal')).toContainText('直连失败：连接 slow.example 超时');await expect(page.getByRole('button',{name:'正在导入…'})).toBeDisabled();
+ await page.evaluate(()=>window.finishImport());
+ await expect(page.getByRole('alert')).toContainText('文件不存在');await expect(page.getByRole('progressbar')).toHaveCount(0);await expect(page.getByLabel('论文链接')).toHaveValue('https://slow.example/paper.pdf');
+ await page.getByLabel('论文链接').fill('https://blocked.example/paper.pdf');await page.getByRole('button',{name:'重试',exact:true}).click();await expect(page.getByRole('alert')).toContainText('· 直连：连接 blocked.example 超时');
+ await page.getByLabel('论文链接').fill('https://example.com/ok.pdf');await page.getByRole('button',{name:'重试',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'从链接打开'})).toHaveCount(0);await expect(page.locator('.reader-header')).toContainText('Linked paper');
 });
 test('document details available during PDF loading, all fields, focus and clipboard',async({page})=>{
  await setup(page);await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copiedPath=value}},configurable:true}));

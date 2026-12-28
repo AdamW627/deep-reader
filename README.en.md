@@ -230,7 +230,7 @@ Open `http://127.0.0.1:8765`. The server serves the built files in `frontend/dis
 ### Projects and importing
 
 - Select or create a project at the top left. DR remembers your last selection. The default project includes papers imported before project support was added. Projects group local papers stored in `.data/papers/<paper-id>/`; they do not mount arbitrary folders on disk.
-- The “导入” (Import) menu offers three options: select multiple PDFs, import a folder including subfolders, or open a public PDF, arXiv link, or paper page with `citation_pdf_url` metadata. Folder import copies PDFs and skips other files; later changes to the original folder are not synchronized.
+- The “导入” (Import) menu offers three options: select multiple PDFs, import a folder including subfolders, or open a public PDF, arXiv link, or paper page with `citation_pdf_url` metadata. A link that a site refuses with a bot check (403 / 429 / 503) is retried once with a browser TLS fingerprint; if that fails too, the error asks you to upload the PDF instead. Pages behind a login, paywall or CAPTCHA are not handled. Downloads use the system proxy first, then fall back to a direct connection or a proxy running on this machine; the dialog shows progress, explains failures and lets you retry. Folder import copies PDFs and skips other files; later changes to the original folder are not synchronized.
 - Batch imports upload and parse PDFs one at a time, with progress on the left. Failed files are listed individually without interrupting the remaining imports. Importing and opening papers do not call a model.
 - A URL such as `http://127.0.0.1:8765/?url=https%3A%2F%2Farxiv.org%2Fpdf%2F1512.03385` imports the paper into the remembered project and opens it. Each visit imports it again.
 - For one-click saving in your browser, see [extension/README.md](extension/README.md). The extension saves to the default project by default.
@@ -317,4 +317,4 @@ Please submit bugs and feature requests through [GitHub Issues](https://github.c
 
 Repository source is licensed under [GNU AGPL-3.0-only](LICENSE). Third-party components retain their own licenses. Model services are not included in this license and require a separately configured account and API key.
 
-The already published npm `0.1.0` metadata still says `UNLICENSED`. This repository uses AGPL-3.0-only; the npm metadata and license file will be synchronized in a future release.
+The npm package includes the AGPL-3.0-only license and metadata from `0.2.0` onward; the earlier `0.1.0` metadata says `UNLICENSED`.
