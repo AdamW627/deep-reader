@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import threading
+import time
 import uuid
 from urllib.parse import unquote, urlsplit
 
@@ -585,14 +586,46 @@ def create_app(data_dir=None, settings_path=None):
         filename = Path((file.filename or 'paper.pdf').replace('\\', '/')).name
         return await asyncio.to_thread(add_pdf, b''.join(chunks), Path(filename).stem, None, project_id, filename)
 
-    @app.post('/api/papers/import')
-    def import_paper(body: ImportBody):
-        project(body.project_id)
-        raw, url = download(body.url)
+    def import_url(body, progress=None):
+        raw, url = download(body.url, progress=progress)
         filename = Path(unquote(urlsplit(url).path)).name
         if not filename.lower().endswith('.pdf'):
             filename = 'paper.pdf'
+        if progress:
+            progress({'stage': 'process', 'size': len(raw)})
         return add_pdf(raw, body.title, url, body.project_id, filename)
+
+    @app.post('/api/papers/import')
+    def import_paper(body: ImportBody):
+        project(body.project_id)
+        return import_url(body)
+
+    @app.post('/api/papers/import/stream')
+    def import_paper_stream(body: ImportBody):
+        """Same import, reported as server-sent progress events and a final done or error."""
+        project(body.project_id)
+        events = queue.Queue()
+
+        def worker():
+            last = 0.0
+
+            def progress(event):
+                nonlocal last
+                if event['stage'] == 'download' and event['received'] not in (0, event['total']) and time.monotonic() - last < 0.15:
+                    return
+                last = time.monotonic()
+                events.put({'type': 'progress', **event})
+            try:
+                events.put({'type': 'done', 'content': import_url(body, progress)})
+            except HTTPException as exc:
+                events.put({'type': 'error', 'content': str(exc.detail)})
+            except Exception as exc:
+                events.put({'type': 'error', 'content': f'导入失败（{type(exc).__name__}）：{exc}'[:2000]})
+            finally:
+                events.put(None)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return StreamingResponse(event_stream(events), media_type='text/event-stream', headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
     @app.get('/api/papers/{id}/details')
     def paper_details(id: str):
