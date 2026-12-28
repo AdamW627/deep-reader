@@ -91,23 +91,28 @@ def build(folder: Path, title=None):
             number = page.number + 1
             blocks = page_blocks(page)
             page.get_pixmap(dpi=PAGE_DPI).save(pages_dir / f'p{number}.jpg', jpg_quality=JPEG_QUALITY)
-            shapes, found, regions = None, [], []
+            shapes, found, regions, candidates = None, [], [], []
             for block in blocks:
                 match = CAPTION.match(block['text'])
                 if not match:
                     continue
                 kind = 'Table' if match.group(1).lower().startswith('tab') else 'Figure'
-                label = f'{kind} {match.group(2)}'
-                seen[label] = seen.get(label, 0) + 1
-                name = f'{kind.lower()}-{match.group(2)}' + (f'-{seen[label]}' if seen[label] > 1 else '')
-                image = None
+                region = None
                 if kind == 'Figure':
                     shapes = graphics(page) if shapes is None else shapes
                     region = figure_region(page, block['rect'], shapes)
-                    if region is not None:
-                        image = f'figures/{name}.jpg'
-                        page.get_pixmap(dpi=FIGURE_DPI, clip=region).save(folder / image, jpg_quality=JPEG_QUALITY)
-                        regions.append((region, block))
+                candidates.append((block, kind, match.group(2), region))
+            # Short labels such as "Fig1" inside another figure's crop are part of that figure, not captions.
+            candidates = [c for c in candidates if not any(o is not c and o[3] is not None and len(c[0]['text']) < 120 and o[3].contains(c[0]['rect']) for o in candidates)]
+            for block, kind, number_text, region in candidates:
+                label = f'{kind} {number_text}'
+                seen[label] = seen.get(label, 0) + 1
+                name = f'{kind.lower()}-{number_text}' + (f'-{seen[label]}' if seen[label] > 1 else '')
+                image = None
+                if region is not None:
+                    image = f'figures/{name}.jpg'
+                    page.get_pixmap(dpi=FIGURE_DPI, clip=region).save(folder / image, jpg_quality=JPEG_QUALITY)
+                    regions.append((region, block))
                 found.append((block, {'label': label, 'page': number, 'caption': block['text'][:600], 'image': image, 'page_image': f'pages/p{number}.jpg'}))
             # Axis ticks and labels inside a cropped figure are noise in the text; the crop carries them.
             blocks = [b for b in blocks if not any(b is not caption and len(b['text']) < 120 and region.contains(b['rect']) for region, caption in regions)]

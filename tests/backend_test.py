@@ -41,6 +41,25 @@ def test_title_ignores_venue_banner(client):
     assert paper['title'] == 'Deformable DETR: Deformable Transformers for End-to-End Object Detection'
 
 
+def split_title_pdf():
+    """A title set in two sizes, with the space between words a span of its own."""
+    size = 24
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 110), 'Beta', fontsize=25)
+        page.insert_text((72, 140), 'Gamma:', fontsize=size)
+        x = 72 + pymupdf.get_text_length('Gamma:', fontsize=size)
+        page.insert_text((x, 140), ' ', fontsize=size)
+        page.insert_text((x + 1, 140), 'Delta', fontsize=size)
+        page.insert_text((72, 170), 'Physical Intelligence', fontsize=11)
+        return pdf.tobytes()
+
+
+def test_title_keeps_explicit_spaces_and_joins_two_sizes(client):
+    paper = client.post('/api/papers/upload', files={'file': ('split.pdf', split_title_pdf(), 'application/pdf')}).json()
+    assert paper['title'] == 'Beta Gamma: Delta'
+
+
 def test_startup_repairs_legacy_titles_once(client, tmp_path):
     with pymupdf.open() as pdf:
         pdf.new_page()

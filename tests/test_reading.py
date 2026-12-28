@@ -85,6 +85,23 @@ def test_figures_are_cropped_and_figure_text_leaves_fulltext(client):
     assert 'Figure 1 [p.1] image: figures/figure-1.jpg' in (folder / 'figures.md').read_text(encoding='utf-8')
 
 
+def test_labels_inside_a_figure_are_not_captions(client):
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.draw_rect(pymupdf.Rect(100, 120, 400, 300), color=(0, 0, 0), fill=(0.8, 0.8, 0.9))
+        page.insert_text((120, 160), 'Fig1')
+        page.insert_text((250, 160), 'Fig2')
+        page.insert_text((100, 320), 'Figure 7 | Architecture overview.')
+        raw = pdf.tobytes()
+    response = client.post('/api/papers/upload', files={'file': ('inner.pdf', raw, 'application/pdf')})
+    assert response.status_code == 200, response.text
+    pid = response.json()['id']
+    figures = client.get(f'/api/papers/{pid}/figures').json()
+    assert [(f['label'], f['image']) for f in figures] == [('Figure 7', 'figures/figure-7.jpg')]
+    text = (client.app.state.data_dir / 'papers' / pid / 'fulltext.md').read_text(encoding='utf-8')
+    assert 'Fig1' not in text and 'Figure 7 | Architecture overview.' in text
+
+
 def test_legacy_paper_sources_are_migrated(client):
     pid = upload(client)['id']
     folder = client.app.state.data_dir / 'papers' / pid
