@@ -36,9 +36,11 @@ async function setup(){
    const raw=Buffer.from(await response.arrayBuffer());
    if(hash(raw)!==hashes[process.arch])throw new Error('uv checksum mismatch');
    const wheel=path.join(home,'uv.whl'), staging=path.join(home,'uv-extract');
+   // An interrupted setup can leave a partial extraction behind.
+   await rm(staging,{recursive:true,force:true});
    await writeFile(wheel,raw,{mode:0o600});await mkdir(staging,{recursive:true,mode:0o700});
    await run('/usr/bin/unzip',['-q',wheel,'-d',staging]);
-   const binDir=path.join(staging,'uv');
+   const binDir=path.join(staging,`uv-${uvVersion}.data`,'scripts');
    await rm(uv,{force:true});
    await run('/bin/cp',[path.join(binDir,'uv'),uv]);await chmod(uv,0o700);
    await rm(staging,{recursive:true,force:true});await rm(wheel,{force:true});
@@ -47,7 +49,7 @@ async function setup(){
   console.log('Preparing isolated Python 3.12 environment (first launch requires network)…');
   await run(uv,['venv','--python','3.12','--managed-python',envDir],{env});
   await run(uv,['pip','sync','--python',python,'--only-binary',':all:',requirements],{env});
-  await run(python,['-c','import fastapi, fitz, uvicorn, deepseek_harness']);
+  await run(python,['-c','import fastapi, fitz, uvicorn, deepseek_harness, curl_cffi']);
   await writeFile(path.join(envDir,'.ready'),digest,{mode:0o600});
   return python;
  }finally{await lock.close();await rm(lockfile,{force:true})}

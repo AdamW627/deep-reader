@@ -1,6 +1,6 @@
 {
   "name": "@adamw_999/deep_reader",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first macOS PDF reader with a DeepSeek research assistant",
   "type": "module",
   "bin": {"deepseek-reader": "bin/reader.mjs"},
